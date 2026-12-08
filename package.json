@@ -1,0 +1,12 @@
+{
+  "name": "sig9h-website",
+  "private": true,
+  "type": "module",
+  "description": "SigIO LLC website. Source in site/, minified build in dist/ (served by Cloudflare Pages).",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "terser": "5.51.4"
+  }
+}
