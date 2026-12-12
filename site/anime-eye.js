@@ -2,6 +2,8 @@
 // After the idea of excepterr/asciieye (an ASCII eye that tracks the cursor); this is a separate implementation.
 //   pointer → the eye jumps to it in quick saccades, follows smoothly when it moves slowly, and the head leans after it
 //   press   → the eye closes and stays closed while held; release → it opens as the next kind of eye
+//   touch   → the eye follows the dragging finger; down the lower half of the screen the lids close with it, and at the
+//             bottom they are shut: let go there → it opens as the next kind of eye; let go higher up → the same one
 //   shake   → shaking the pointer left and right makes the character lean right up to the screen to look at you
 // Every character cell is shaded in face space (x right, y up, 1 unit = half the eye's width). Brightness picks the
 // glyph and colour tints it. Black lines (lash line, lashes, hair outlines) are empty cells.
@@ -157,6 +159,9 @@
   let lid = 0, mode = 'open', closeDur = 0.07, openDur = 0.15, closedFor = 0, nextBlink = 2.5;
   let pressed = false, pendingSwitch = false, squeeze = 0, surprise = 0, twitchT = 0, nextTwitch = 3;
   let glitch = 0, last = 0, T = 0, o = 1;
+  // touch: how far the finger has pulled the lids down (goal, and the lids following it). Letting go at the bottom
+  // sets dragShut: the lids finish closing if the finger was faster than them, and the eye changes.
+  let drag = null, dragGoal = 0, dragLid = 0, dragShut = false, dragFresh = false, dragHold = 0;
   // ---------------------------------------------------------------- the whole face (face units; the main eye is at 0, 0)
   // Normally the camera shows only the main eye; the rest of the face shows at the edges and when it leans in close.
   // The main eye's outer corner points right, so it is the character's left eye; the other eye sits mirrored to its left.
@@ -345,7 +350,7 @@
       }
     } else {
       lid = Math.max(0, lid - dt / openDur);
-      if (lid <= 0 && zoomT < 0) {   // no blinking while it stares through the screen
+      if (lid <= 0 && zoomT < 0 && dragLid < 0.02) {   // no blinking while it stares through the screen
         nextBlink -= dt;
         if (nextBlink <= 0) {
           blink(0.07);
@@ -353,8 +358,22 @@
         }
       }
     }
-    o = 1 - lid * lid * (3 - 2 * lid);
-    squeeze += ((pressed && lid >= 1 ? 1 : 0) - squeeze) * (1 - Math.exp(-dt / 0.12));
+    const dg = dragShut ? 1 : dragGoal;
+    dragLid += (dg - dragLid) * (1 - Math.exp(-dt / (drag || dragShut ? 0.04 : 0.09)));
+    if (Math.abs(dg - dragLid) < 0.015) dragLid = dg;
+    if (dragShut && dragLid >= 1) {
+      dragHold += dt;
+      if (dragHold >= 0.06) {
+        nextStyle();
+        dragShut = false; dragFresh = true; glitch = reduce ? 0 : 1;
+      }
+    }
+    if (dragFresh && dragLid < 0.9) {   // the new one opens its eyes
+      dragFresh = false; pupil = 1.35; surprise = 1; nextBlink = 2.5 + Math.random() * 3;
+    }
+    const shut = Math.max(lid, dragLid);
+    o = 1 - shut * shut * (3 - 2 * shut);
+    squeeze += (((pressed && lid >= 1) || dragLid >= 1 ? 1 : 0) - squeeze) * (1 - Math.exp(-dt / 0.12));
     surprise *= Math.exp(-dt / 0.5);
     // ---- the camera: normal (the main eye fills the screen), close (leaning right up to the screen)
     const t3 = P_IN, t4 = t3 + P_HOLD, t5 = t4 + P_BACK;
@@ -384,7 +403,7 @@
 
     // ---- where to look: the pointer, or wander once it has been still (or gone) for a while.
     // When the pointer leaves the window the eye keeps looking where it left, then drifts off on its own.
-    const active = pointerOn && T - lastPointer < 4;
+    const active = pointerOn && (drag || T - lastPointer < 4);
     if (!active && wasActive) { wx = tx; wy = ty; wanderAt = T + 1.2 + Math.random() * 1.5; }
     wasActive = active;
     if (active) {
@@ -1816,16 +1835,40 @@ void main() {
       if (zoomT < 0 && T >= zoomReady && !reduce) { zoomT = 0; zTilt = Math.random() < 0.5 ? -1 : 1; examBlink = false; examI = 0; nextExam = 0; }
     }
   }
-  window.addEventListener('pointermove', (e) => { point(e); shake(e); });
+  // the lids start to close at the middle of the screen (or where the finger came down, if that is lower) and are shut
+  // a little above the bottom edge, which phones keep for their own gestures
+  function pull(y) {
+    drag.from = Math.max(H * 0.5, Math.min(drag.from, y));
+    dragGoal = clamp01((y - drag.from) / Math.max(H * 0.9 - drag.from, H * 0.1));
+  }
+  window.addEventListener('pointermove', (e) => {
+    if (e.pointerType !== 'mouse' && !e.isPrimary) return;
+    point(e); shake(e);
+    if (drag && e.pointerId === drag.id) pull(e.clientY);
+  });
   window.addEventListener('pointerdown', (e) => {
-    if (onLink(e) || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    if (onLink(e) || (e.pointerType === 'mouse' ? e.button !== 0 : !e.isPrimary)) return;
     point(e);
+    if (e.pointerType !== 'mouse') {
+      drag = { id: e.pointerId, from: e.clientY };
+      pull(e.clientY);
+      return;
+    }
     pressed = true;
     pendingSwitch = true;
     pupil = Math.min(pupil, 0.75);
     blink(0.11);
   });
-  const release = () => { pressed = false; };
+  const release = (e) => {
+    if (drag && (e.type === 'blur' || e.pointerId === drag.id)) {
+      if (e.type === 'pointerup') {   // not when the system takes the touch away
+        pull(e.clientY);
+        if (dragGoal >= 1) { dragShut = true; dragHold = 0; }
+      }
+      drag = null; dragGoal = 0; lastPointer = T;
+    }
+    pressed = false;
+  };
   window.addEventListener('pointerup', release);
   window.addEventListener('pointercancel', release);
   window.addEventListener('blur', release);
